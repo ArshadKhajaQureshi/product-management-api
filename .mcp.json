@@ -8,7 +8,7 @@
       ],
       "env": {
         "PRODUCT_API_URL": "http://localhost:3000",
-        "PRODUCT_API_DIR": "../product-api"
+        "PRODUCT_API_DIR": "../product-management-api"
       }
     }
   }
