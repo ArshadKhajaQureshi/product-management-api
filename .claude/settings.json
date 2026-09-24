@@ -11,6 +11,15 @@
             "statusMessage": "Loading project context..."
           }
         ]
+      },
+      {
+        "matcher": "startup|resume|compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "py .claude/hooks/session_context.py"
+          }
+        ]
       }
     ],
     "UserPromptSubmit": [
