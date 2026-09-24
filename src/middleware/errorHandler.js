@@ -1,9 +1,10 @@
 import { errorResponse } from "../utils/response.js";
 
 export class ApiError extends Error {
-  constructor(statusCode, message) {
+  constructor(statusCode, message, details) {
     super(message);
     this.statusCode = statusCode;
+    if (details !== undefined) this.details = details;
   }
 }
 
@@ -16,5 +17,6 @@ export const errorHandler = (err, req, res, next) => {
   const message = statusCode === 500 ? "Internal server error" : err.message;
   if (statusCode === 500) console.error(err);
 
-  res.status(statusCode).json(errorResponse(message));
+  const body = err.details !== undefined && statusCode !== 500 ? { ...errorResponse(message), details: err.details } : errorResponse(message);
+  res.status(statusCode).json(body);
 };

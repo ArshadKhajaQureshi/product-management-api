@@ -3,8 +3,9 @@ info:
   title: Product Management API
   version: 1.0.0
   description: >-
-    REST API for managing a product catalogue, supporting creation, listing,
-    filtering, partial updates, soft-archiving, and restoration of products.
+    REST API for managing a product catalogue, supporting creation (single and
+    bulk), listing, filtering, partial updates, bulk status changes,
+    soft-archiving, and restoration of products.
   license:
     name: MIT
     url: https://opensource.org/licenses/MIT
@@ -16,8 +17,11 @@ tags:
   - name: Products
     description: >-
       Create, list, filter, update, soft-archive, and restore products in the
-      catalogue. All responses are wrapped in the ApiEnvelope shape:
-      { success, data, error }.
+      catalogue. All responses are wrapped in the envelope
+      { success, data, error }. Unknown routes return 404 with error
+      "Route not found". Throughout this API, "active product" means a
+      product that is not archived (archivedAt is null), whatever its status
+      field.
 
 paths:
   /products:
@@ -42,14 +46,14 @@ paths:
           schema:
             type: number
             format: double
-          description: Minimum price, inclusive.
+          description: Minimum price, inclusive. Any finite numeric string is accepted.
         - name: maxPrice
           in: query
           required: false
           schema:
             type: number
             format: double
-          description: Maximum price, inclusive.
+          description: Maximum price, inclusive. Any finite numeric string is accepted.
         - name: inStock
           in: query
           required: false
@@ -64,10 +68,12 @@ paths:
           required: false
           schema:
             type: string
-          description: Case-insensitive substring match against name or description.
+          description: >-
+            Case-insensitive substring match against name or description.
+            Leading and trailing whitespace is trimmed.
       responses:
         '200':
-          description: A list of active products matching the given filters.
+          description: A list of active (non-archived) products matching the given filters.
           content:
             application/json:
               schema:
@@ -80,11 +86,15 @@ paths:
                         items:
                           $ref: '#/components/schemas/Product'
         '422':
-          description: One or more query parameters failed validation.
+          description: >-
+            One or more query parameters failed validation. All messages are
+            joined with "; " in the error field.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/InternalError'
     post:
       summary: Create a new product
       operationId: createProduct
@@ -107,18 +117,134 @@ paths:
                     properties:
                       data:
                         $ref: '#/components/schemas/Product'
+        '400':
+          $ref: '#/components/responses/MalformedJson'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '409':
+          description: A product with the given sku already exists, including archived products.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '422':
-          description: One or more fields failed validation.
+          description: >-
+            One or more fields failed validation. All messages are joined with
+            "; " in the error field.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /products/bulk:
+    post:
+      summary: Create multiple products in one all-or-nothing batch
+      operationId: bulkCreateProducts
+      description: >-
+        Creates 1 to 100 products at once. If any item fails validation or
+        conflicts with an existing sku, the whole batch is rejected and no
+        products are created. Checks run in this order, and the first failure
+        is returned: batch size (400), field validation and repeated skus
+        (422), then skus already in the store (409). Note that the sku pattern
+        for bulk items differs from single create (see BulkProductInput).
+      tags: [Products]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BulkCreateInput'
+      responses:
+        '201':
+          description: All products were created.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/BulkCreateResult'
+        '400':
+          description: >-
+            products contains more than 100 items (checked before any other
+            validation), or the request body is not valid JSON. No details
+            array is returned.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '409':
-          description: A product with the given sku already exists.
+          description: >-
+            One or more skus already exist in the store, including archived
+            products. The error lists the conflicting skus, e.g.
+            "sku already exists: WM-1001, KB-2002". No details array is returned.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '422':
+          description: >-
+            Validation failed: products is missing, empty, or not an array; an
+            item has an invalid or missing field; or a sku is repeated within
+            the batch. Each failure is listed in details.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BulkValidationErrorResponse'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /products/bulk-status:
+    patch:
+      summary: Update the status of multiple active products at once
+      operationId: bulkUpdateProductStatus
+      tags: [Products]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BulkStatusInput'
+      responses:
+        '200':
+          description: The updated products, in the same order as the given ids.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/Product'
+        '400':
+          $ref: '#/components/responses/MalformedJson'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '404':
+          description: >-
+            One or more of the given ids do not match an active product. The
+            error lists the missing ids. No updates are applied.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: ids is not a non-empty array of non-empty strings, or status is missing or invalid.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/InternalError'
 
   /products/{id}:
     get:
@@ -139,21 +265,24 @@ paths:
                     properties:
                       data:
                         $ref: '#/components/schemas/Product'
-        '400':
-          description: id is not a valid UUID.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: No active product exists with the given id.
+          description: >-
+            No active product exists with the given id. Known limitation: a
+            malformed (non-UUID) id also returns 404 rather than 400.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/InternalError'
     patch:
       summary: Partially update an active product
       operationId: updateProduct
+      description: >-
+        Updates any of name, description, category, price, stock, and status.
+        Known limitation: sku cannot currently be changed via PATCH; a sku
+        field in the body is silently ignored. Unknown fields are also ignored.
+        A body with no patchable fields (for example only sku) returns 400.
       tags: [Products]
       parameters:
         - $ref: '#/components/parameters/ProductId'
@@ -176,29 +305,34 @@ paths:
                       data:
                         $ref: '#/components/schemas/Product'
         '400':
-          description: id is not a valid UUID.
+          description: >-
+            The body contains none of the patchable fields (error "request
+            body must not be empty"), or the body is not valid JSON. The
+            empty-body check runs after the 404 check.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: No active product exists with the given id.
+          description: >-
+            No active product exists with the given id. Known limitation: a
+            malformed (non-UUID) id also returns 404 rather than 400.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
-        '409':
-          description: A product with the new sku already exists.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '422':
-          description: One or more fields failed validation.
+          description: >-
+            One or more fields failed validation. All messages are joined with
+            "; " in the error field. Validation runs before the 404 check.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/InternalError'
     delete:
       summary: Soft-archive an active product
       operationId: deleteProduct
@@ -208,18 +342,17 @@ paths:
       responses:
         '204':
           description: The product was soft-archived. No content is returned.
-        '400':
-          description: id is not a valid UUID.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: No active product exists with the given id.
+          description: >-
+            No active product exists with the given id (including already
+            archived products). Known limitation: a malformed (non-UUID) id
+            also returns 404 rather than 400.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/InternalError'
 
   /products/{id}/restore:
     delete:
@@ -230,7 +363,7 @@ paths:
         - $ref: '#/components/parameters/ProductId'
       responses:
         '200':
-          description: The restored product.
+          description: The restored product, with archivedAt reset to null.
           content:
             application/json:
               schema:
@@ -240,18 +373,17 @@ paths:
                     properties:
                       data:
                         $ref: '#/components/schemas/Product'
-        '400':
-          description: id is not a valid UUID.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: No archived product exists with the given id.
+          description: >-
+            No archived product exists with the given id (the product does not
+            exist or is not archived). Known limitation: a malformed (non-UUID)
+            id also returns 404 rather than 400.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/InternalError'
 
 components:
   parameters:
@@ -261,8 +393,30 @@ components:
       required: true
       schema:
         type: string
-        format: uuid
-      description: The product's UUID.
+      description: >-
+        The product's id (a UUID v4 generated by the API). Known limitation:
+        the id format is not validated; a malformed id returns 404 instead of
+        400.
+
+  responses:
+    MalformedJson:
+      description: The request body is not valid JSON. The error contains the parser message.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    PayloadTooLarge:
+      description: The request body exceeds the 100kb JSON body limit.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    InternalError:
+      description: An unexpected server error occurred. The error is always "Internal server error".
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
 
   schemas:
     Category:
@@ -291,6 +445,7 @@ components:
         - id
         - name
         - sku
+        - description
         - category
         - price
         - stock
@@ -301,7 +456,7 @@ components:
         id:
           type: string
           format: uuid
-          description: Auto-generated unique product identifier.
+          description: Auto-generated unique product identifier (UUID v4).
         name:
           type: string
           description: Product name.
@@ -310,16 +465,14 @@ components:
           description: Stock keeping unit; unique across all products, including archived ones.
         description:
           type: [string, 'null']
-          description: Optional free-text product description.
+          description: Optional free-text product description; null when not provided.
         category:
           $ref: '#/components/schemas/Category'
         price:
           type: number
           format: double
           exclusiveMinimum: 0
-          description: >-
-            Positive number with up to 2 decimal places (e.g. 19.99). Values
-            with more than 2 decimal places are rejected.
+          description: Positive number with up to 2 decimal places (e.g. 19.99).
         stock:
           type: integer
           minimum: 0
@@ -337,7 +490,7 @@ components:
 
     ProductInput:
       type: object
-      description: Fields accepted when creating a product via POST /products.
+      description: Fields accepted when creating a product via POST /products. Unknown fields are ignored.
       example:
         name: Wireless Mouse
         sku: WM-1001
@@ -355,14 +508,22 @@ components:
         name:
           type: string
           minLength: 1
-          description: Product name; required.
+          description: Product name; required and must be a non-empty string.
         sku:
           type: string
           minLength: 1
-          description: Stock keeping unit; required and must be unique.
+          pattern: '^[A-Z0-9]+(-[A-Z0-9]+)*$'
+          description: >-
+            Required and must be unique (including archived products).
+            Uppercase letters and digits in groups separated by single hyphens;
+            no leading, trailing, or consecutive hyphens and no length limit.
+            This differs from the bulk-create sku pattern
+            (^[A-Z0-9-]{3,20}$, see BulkProductInput).
         description:
           type: string
-          description: Optional product description.
+          description: >-
+            Optional product description. Known limitation: description is not
+            validated on single create, so non-string values are stored as-is.
         category:
           $ref: '#/components/schemas/Category'
         price:
@@ -383,22 +544,33 @@ components:
 
     ProductPatch:
       type: object
-      description: Fields accepted when partially updating a product via PATCH /products/{id}. All fields are optional, but any field provided must satisfy the same constraints as on creation.
+      description: >-
+        Fields accepted when partially updating a product via PATCH
+        /products/{id}. All fields are optional, but at least one must be
+        provided. Known limitation: sku cannot currently be changed via PATCH;
+        a sku field in the body is silently ignored, and a body containing
+        only sku or unknown fields returns 400.
+      anyOf:
+        - required: [name]
+        - required: [description]
+        - required: [category]
+        - required: [price]
+        - required: [stock]
+        - required: [status]
       example:
         price: 24.99
         stock: 40
       properties:
         name:
           type: string
-          minLength: 1
-          description: New name; must be a non-empty string if provided.
-        sku:
-          type: string
-          minLength: 1
-          description: New sku; must be unique if changed.
+          description: >-
+            New name. Known limitation: an empty string is accepted on PATCH
+            (only the type is checked), unlike on create.
         description:
           type: string
-          description: New description.
+          description: >-
+            New description. Known limitation: description is not validated on
+            PATCH, so any JSON value is stored as-is.
         category:
           $ref: '#/components/schemas/Category'
         price:
@@ -415,9 +587,117 @@ components:
         status:
           $ref: '#/components/schemas/Status'
 
+    BulkProductInput:
+      type: object
+      description: A single product item within a POST /products/bulk request. Unknown fields are ignored.
+      example:
+        name: Wireless Mouse
+        sku: WM-1001
+        category: electronics
+        price: 19.99
+        stock: 50
+      required:
+        - name
+        - sku
+        - category
+        - price
+        - stock
+      properties:
+        name:
+          type: string
+          minLength: 1
+          description: Required; non-empty string.
+        sku:
+          type: string
+          pattern: '^[A-Z0-9-]{3,20}$'
+          description: >-
+            Required; 3-20 characters of uppercase letters, digits, and hyphens
+            in any position. Must be unique within the batch and must not
+            already exist in the store (including archived products). This
+            differs from the single-create sku pattern
+            (^[A-Z0-9]+(-[A-Z0-9]+)*$, see ProductInput).
+        description:
+          type: string
+          description: Optional; must be a string if provided (null is rejected).
+        category:
+          $ref: '#/components/schemas/Category'
+        price:
+          type: number
+          format: double
+          exclusiveMinimum: 0
+          description: Required; positive number with up to 2 decimal places.
+        stock:
+          type: integer
+          minimum: 0
+          description: Required; non-negative integer.
+        status:
+          allOf:
+            - $ref: '#/components/schemas/Status'
+          description: Optional; defaults to "active" if omitted.
+
+    BulkCreateInput:
+      type: object
+      description: Request body for POST /products/bulk.
+      required:
+        - products
+      properties:
+        products:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/BulkProductInput'
+          description: >-
+            1 to 100 products. More than 100 returns 400; missing, empty, or
+            non-array returns 422.
+
+    BulkCreateResult:
+      type: object
+      description: Payload returned by a successful POST /products/bulk.
+      required:
+        - created
+        - products
+      properties:
+        created:
+          type: integer
+          minimum: 1
+          description: Number of products created.
+        products:
+          type: array
+          items:
+            $ref: '#/components/schemas/Product'
+          description: The created products, in request order.
+
+    BulkStatusInput:
+      type: object
+      description: Fields accepted when updating the status of multiple products via PATCH /products/bulk-status.
+      example:
+        ids:
+          - 3fa85f64-5717-4562-b3fc-2c963f66afa6
+          - 9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d
+        status: inactive
+      required:
+        - ids
+        - status
+      properties:
+        ids:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            minLength: 1
+          description: >-
+            Ids of the active products to update; must be a non-empty array of
+            non-empty strings. Duplicate ids are allowed; the product then
+            appears once per occurrence in the response. Known limitation: the
+            UUID format of each id is not validated; a malformed id is reported
+            as not found (404).
+        status:
+          $ref: '#/components/schemas/Status'
+
     ApiEnvelope:
       type: object
-      description: Standard response envelope used by all endpoints.
+      description: Standard success envelope used by all endpoints that return a body.
       required:
         - success
         - data
@@ -425,24 +705,55 @@ components:
       properties:
         success:
           type: boolean
+          const: true
         data:
           type: ['object', 'array', 'string', 'number', 'boolean', 'null']
         error:
-          type: ['string', 'null']
+          type: 'null'
 
     ErrorResponse:
       type: object
-      description: Standard error response envelope.
+      description: Standard error envelope.
       required:
         - success
+        - data
         - error
       properties:
         success:
           type: boolean
-          enum: [false]
+          const: false
         data:
           type: 'null'
-          default: null
         error:
           type: string
           description: Human-readable error message.
+
+    ValidationErrorDetail:
+      type: object
+      description: One field-level validation failure.
+      required:
+        - field
+        - message
+      properties:
+        field:
+          type: string
+          description: Path of the invalid field, e.g. "products[0].sku" or "products".
+        message:
+          type: string
+          description: Validation message for that field.
+
+    BulkValidationErrorResponse:
+      description: >-
+        Error envelope returned only by POST /products/bulk on 422. The error
+        field joins each detail as "field: message" separated by "; ".
+      allOf:
+        - $ref: '#/components/schemas/ErrorResponse'
+        - type: object
+          required:
+            - details
+          properties:
+            details:
+              type: array
+              minItems: 1
+              items:
+                $ref: '#/components/schemas/ValidationErrorDetail'

@@ -202,6 +202,137 @@ describe("POST /products", () => {
   });
 });
 
+describe("POST /products/bulk", () => {
+  const categories = ["electronics", "clothing", "food", "books", "other"];
+
+  const makeItem = (index) => ({
+    name: `Bulk Item ${index}`,
+    sku: `BULK-${index}`,
+    category: categories[index % categories.length],
+    price: 10 + index,
+    stock: index % 7,
+  });
+
+  const makeItems = (count) => Array.from({ length: count }, (_, index) => makeItem(index));
+
+  const listSkus = async () => {
+    const res = await request(app).get("/products");
+    return res.body.data.map((p) => p.sku);
+  };
+
+  it("returns 201 with the created count and products, which then appear in GET /products", async () => {
+    const items = makeItems(3);
+    const res = await request(app).post("/products/bulk").send({ products: items });
+
+    assert.equal(res.status, 201);
+    assert.equal(res.body.success, true);
+    assert.equal(res.body.error, null);
+    assert.equal(res.body.data.created, 3);
+    assert.equal(res.body.data.products.length, 3);
+    res.body.data.products.forEach((product, index) => {
+      assert.ok(product.id);
+      assert.equal(product.sku, items[index].sku);
+      assert.equal(product.status, "active");
+      assert.equal(product.archivedAt, null);
+    });
+
+    const skus = await listSkus();
+    items.forEach((item) => assert.ok(skus.includes(item.sku)));
+  });
+
+  it("returns 422 with details and saves nothing when one item is invalid", async () => {
+    const valid = makeItem(1);
+    const invalid = { ...makeItem(2), price: -5 };
+    const res = await request(app).post("/products/bulk").send({ products: [valid, invalid] });
+
+    assert.equal(res.status, 422);
+    assert.equal(res.body.success, false);
+    assert.equal(typeof res.body.error, "string");
+    assert.deepEqual(res.body.details, [
+      { field: "products[1].price", message: "price must be a positive number with up to 2 decimal places" },
+    ]);
+
+    const skus = await listSkus();
+    assert.equal(skus.includes(valid.sku), false);
+  });
+
+  it("returns 422 pointing at each copy of a sku repeated within the batch and saves nothing", async () => {
+    const items = [makeItem(1), { ...makeItem(2), sku: "BULK-DUP" }, { ...makeItem(3), sku: "BULK-DUP" }];
+    const res = await request(app).post("/products/bulk").send({ products: items });
+
+    assert.equal(res.status, 422);
+    assert.equal(res.body.success, false);
+    assert.deepEqual(res.body.details, [
+      { field: "products[1].sku", message: "sku must be unique within the batch" },
+      { field: "products[2].sku", message: "sku must be unique within the batch" },
+    ]);
+
+    const skus = await listSkus();
+    assert.deepEqual(skus.sort(), [productA.sku, productB.sku].sort());
+  });
+
+  it("returns 409 and saves nothing when a sku already exists in the store", async () => {
+    const items = [makeItem(1), { ...makeItem(2), sku: productA.sku }];
+    const res = await request(app).post("/products/bulk").send({ products: items });
+
+    assert.equal(res.status, 409);
+    assert.equal(res.body.success, false);
+    assert.equal(res.body.error, `sku already exists: ${productA.sku}`);
+    assert.equal(res.body.details, undefined);
+
+    const skus = await listSkus();
+    assert.equal(skus.includes(items[0].sku), false);
+  });
+
+  it("returns 409 when a sku belongs to an archived product", async () => {
+    await request(app).delete(`/products/${productB.id}`);
+
+    const res = await request(app)
+      .post("/products/bulk")
+      .send({ products: [{ ...makeItem(1), sku: productB.sku }] });
+
+    assert.equal(res.status, 409);
+  });
+
+  it("returns 400 and saves nothing when the batch has more than 100 items", async () => {
+    const res = await request(app).post("/products/bulk").send({ products: makeItems(101) });
+
+    assert.equal(res.status, 400);
+    assert.equal(res.body.success, false);
+    assert.equal(res.body.error, "products must contain at most 100 items");
+
+    const skus = await listSkus();
+    assert.equal(skus.length, 2);
+  });
+
+  it("returns 201 when the batch has exactly 100 items", async () => {
+    const res = await request(app).post("/products/bulk").send({ products: makeItems(100) });
+
+    assert.equal(res.status, 201);
+    assert.equal(res.body.data.created, 100);
+
+    const skus = await listSkus();
+    assert.equal(skus.length, 102);
+  });
+
+  it("returns 422 when products is an empty array", async () => {
+    const res = await request(app).post("/products/bulk").send({ products: [] });
+
+    assert.equal(res.status, 422);
+    assert.equal(res.body.success, false);
+    assert.equal(res.body.error, "products: products must be a non-empty array");
+    assert.deepEqual(res.body.details, [{ field: "products", message: "products must be a non-empty array" }]);
+  });
+
+  it("returns 422 when products is missing or not an array", async () => {
+    const missing = await request(app).post("/products/bulk").send({});
+    const notArray = await request(app).post("/products/bulk").send({ products: "nope" });
+
+    assert.equal(missing.status, 422);
+    assert.equal(notArray.status, 422);
+  });
+});
+
 describe("PATCH /products/:id", () => {
   it("returns 200 with only the patched fields changed", async () => {
     const res = await request(app).patch(`/products/${productA.id}`).send({ price: 29.99 });
@@ -252,6 +383,71 @@ describe("PATCH /products/:id", () => {
     await request(app).delete(`/products/${productA.id}`);
 
     const res = await request(app).patch(`/products/${productA.id}`).send({ price: 15 });
+
+    assert.equal(res.status, 404);
+  });
+});
+
+describe("PATCH /products/bulk-status", () => {
+  it("returns 200 and updates status on all given products", async () => {
+    const res = await request(app)
+      .patch("/products/bulk-status")
+      .send({ ids: [productA.id, productB.id], status: "inactive" });
+
+    assert.equal(res.status, 200);
+    assert.deepEqual(
+      res.body.data.map((p) => p.status),
+      ["inactive", "inactive"]
+    );
+  });
+
+  it("leaves other fields unchanged", async () => {
+    const res = await request(app)
+      .patch("/products/bulk-status")
+      .send({ ids: [productA.id], status: "discontinued" });
+
+    assert.equal(res.status, 200);
+    assert.equal(res.body.data[0].price, productA.price);
+    assert.equal(res.body.data[0].sku, productA.sku);
+  });
+
+  it("returns 422 when ids is missing", async () => {
+    const res = await request(app).patch("/products/bulk-status").send({ status: "active" });
+
+    assert.equal(res.status, 422);
+  });
+
+  it("returns 422 when ids is an empty array", async () => {
+    const res = await request(app).patch("/products/bulk-status").send({ ids: [], status: "active" });
+
+    assert.equal(res.status, 422);
+  });
+
+  it("returns 422 when status is invalid", async () => {
+    const res = await request(app)
+      .patch("/products/bulk-status")
+      .send({ ids: [productA.id], status: "not-a-status" });
+
+    assert.equal(res.status, 422);
+  });
+
+  it("returns 404 and applies no changes when any id is unknown", async () => {
+    const res = await request(app)
+      .patch("/products/bulk-status")
+      .send({ ids: [productA.id, "00000000-0000-0000-0000-000000000000"], status: "inactive" });
+
+    assert.equal(res.status, 404);
+
+    const getRes = await request(app).get(`/products/${productA.id}`);
+    assert.equal(getRes.body.data.status, "active");
+  });
+
+  it("returns 404 when an id belongs to an archived product", async () => {
+    await request(app).delete(`/products/${productB.id}`);
+
+    const res = await request(app)
+      .patch("/products/bulk-status")
+      .send({ ids: [productA.id, productB.id], status: "inactive" });
 
     assert.equal(res.status, 404);
   });

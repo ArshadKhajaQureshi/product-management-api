@@ -58,6 +58,86 @@ describe("create()", () => {
   });
 });
 
+describe("bulkCreate(items)", () => {
+  const makeItem = (overrides = {}) => ({
+    name: "Paperback Novel",
+    sku: "BULK-001",
+    category: "books",
+    price: 12.5,
+    stock: 8,
+    ...overrides,
+  });
+
+  it("throws 422 and saves nothing when a later item fails a model check", () => {
+    makeProduct({ sku: "SKU-SEED" });
+    const items = [makeItem({ sku: "BULK-OK" }), makeItem({ sku: "BULK-BAD", price: 0 })];
+
+    assert.throws(() => Product.bulkCreate(items), {
+      statusCode: 422,
+      message: "products[1]: price must be greater than 0",
+    });
+    assert.equal(Product.findBySku("BULK-OK"), null);
+    assert.equal(Product.findAll({}).length, 1);
+  });
+
+  it("throws 409 and saves nothing when a sku already exists in the store", () => {
+    makeProduct({ sku: "SKU-TAKEN" });
+    const items = [makeItem({ sku: "BULK-OK" }), makeItem({ sku: "SKU-TAKEN", category: "food" })];
+
+    assert.throws(() => Product.bulkCreate(items), {
+      statusCode: 409,
+      message: "sku already exists: SKU-TAKEN",
+    });
+    assert.equal(Product.findBySku("BULK-OK"), null);
+    assert.equal(Product.findAll({}).length, 1);
+  });
+
+  it("throws 409 and saves nothing when a sku belongs to an archived product", () => {
+    const archived = makeProduct({ sku: "SKU-ARCHIVED" });
+    Product.delete(archived.id);
+    const items = [makeItem({ sku: "BULK-OK" }), makeItem({ sku: "SKU-ARCHIVED", category: "clothing" })];
+
+    assert.throws(() => Product.bulkCreate(items), {
+      statusCode: 409,
+      message: "sku already exists: SKU-ARCHIVED",
+    });
+    assert.equal(Product.findBySku("BULK-OK"), null);
+    assert.equal(Product.findAll({}).length, 0);
+  });
+
+  it("throws 422 and saves nothing when the same sku appears twice in the batch", () => {
+    const items = [makeItem({ sku: "BULK-DUP" }), makeItem({ sku: "BULK-DUP", price: 30, stock: 0 })];
+
+    assert.throws(() => Product.bulkCreate(items), {
+      statusCode: 422,
+      message: "sku must be unique within the batch: BULK-DUP",
+    });
+    assert.equal(Product.findBySku("BULK-DUP"), null);
+    assert.equal(Product.findAll({}).length, 0);
+  });
+
+  it("returns every product with defaults and saves them all for a valid batch", () => {
+    const items = [
+      makeItem({ sku: "BULK-001" }),
+      makeItem({ sku: "BULK-002", category: "food", price: 3.75, stock: 0 }),
+      makeItem({ sku: "BULK-003", category: "other", price: 99, stock: 40 }),
+    ];
+
+    const products = Product.bulkCreate(items);
+
+    assert.equal(products.length, 3);
+    products.forEach((product, index) => {
+      assert.match(product.id, UUID_RE);
+      assert.equal(product.sku, items[index].sku);
+      assert.equal(product.status, "active");
+      assert.equal(product.archivedAt, null);
+      assert.deepEqual(Product.findById(product.id), product);
+      assert.deepEqual(Product.findBySku(product.sku), product);
+    });
+    assert.equal(Product.findAll({}).length, 3);
+  });
+});
+
 describe("findAll({})", () => {
   it("returns all non-archived products", () => {
     const a = makeProduct({ sku: "SKU-A" });

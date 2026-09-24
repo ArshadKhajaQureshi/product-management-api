@@ -1,4 +1,5 @@
 import { v4 as uuidv4 } from "uuid";
+import { ApiError } from "../middleware/errorHandler.js";
 
 const byId = new Map();
 const bySku = new Map();
@@ -40,27 +41,54 @@ const findById = (id) => {
 
 const findBySku = (sku) => bySku.get(sku) ?? null;
 
-const create = (data) => {
-  if (!data.name) throw new Error("name is required");
-  if (!data.sku) throw new Error("sku is required");
-  if (typeof data.price !== "number" || data.price <= 0) throw new Error("price must be greater than 0");
-  if (bySku.has(data.sku)) throw new Error("sku already exists");
+const creationError = (data) => {
+  if (!data.name) return "name is required";
+  if (!data.sku) return "sku is required";
+  if (typeof data.price !== "number" || data.price <= 0) return "price must be greater than 0";
+  return null;
+};
 
-  const product = {
-    id: uuidv4(),
-    name: data.name,
-    sku: data.sku,
-    description: data.description ?? null,
-    category: data.category,
-    price: data.price,
-    stock: data.stock,
-    status: data.status ?? "active",
-    createdAt: new Date(),
-    archivedAt: null,
-  };
+const buildProduct = (data) => ({
+  id: uuidv4(),
+  name: data.name,
+  sku: data.sku,
+  description: data.description ?? null,
+  category: data.category,
+  price: data.price,
+  stock: data.stock,
+  status: data.status ?? "active",
+  createdAt: new Date(),
+  archivedAt: null,
+});
+
+const saveProduct = (product) => {
   byId.set(product.id, product);
   bySku.set(product.sku, product);
+};
+
+const create = (data) => {
+  const error = creationError(data);
+  if (error) throw new Error(error);
+  if (bySku.has(data.sku)) throw new Error("sku already exists");
+
+  const product = buildProduct(data);
+  saveProduct(product);
   return product;
+};
+
+const bulkCreate = (items) => {
+  const batchSkus = new Set();
+  const products = items.map((item, index) => {
+    const error = creationError(item);
+    if (error) throw new ApiError(422, `products[${index}]: ${error}`);
+    if (bySku.has(item.sku)) throw new ApiError(409, `sku already exists: ${item.sku}`);
+    if (batchSkus.has(item.sku)) throw new ApiError(422, `sku must be unique within the batch: ${item.sku}`);
+    batchSkus.add(item.sku);
+    return buildProduct(item);
+  });
+
+  products.forEach(saveProduct);
+  return products;
 };
 
 const update = (id, patch) => {
@@ -104,4 +132,4 @@ const reset = () => {
   bySku.clear();
 };
 
-export default { findAll, findById, findBySku, create, update, delete: deleteById, restore, reset };
+export default { findAll, findById, findBySku, create, bulkCreate, update, delete: deleteById, restore, reset };

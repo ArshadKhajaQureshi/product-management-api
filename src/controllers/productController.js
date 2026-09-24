@@ -38,6 +38,18 @@ export const createProduct = catchAsync(async (req, res, next) => {
   res.status(201).json(successResponse(product));
 });
 
+export const bulkCreate = catchAsync(async (req, res, next) => {
+  const items = req.body.products.map((item) => pickFields(item, CREATABLE_FIELDS));
+
+  const existingSkus = items.map((item) => item.sku).filter((sku) => Product.findBySku(sku));
+  if (existingSkus.length > 0) {
+    return next(new ApiError(409, `sku already exists: ${existingSkus.join(", ")}`));
+  }
+
+  const products = Product.bulkCreate(items);
+  res.status(201).json(successResponse({ created: products.length, products }));
+});
+
 export const patchProduct = catchAsync(async (req, res, next) => {
   const existing = Product.findById(req.params.id);
   if (!existing) return next(new ApiError(404, "Product not found"));
@@ -49,6 +61,18 @@ export const patchProduct = catchAsync(async (req, res, next) => {
 
   const product = Product.update(req.params.id, patch);
   res.status(200).json(successResponse(product));
+});
+
+export const bulkUpdateStatus = catchAsync(async (req, res, next) => {
+  const { ids, status } = req.body;
+
+  const missingIds = ids.filter((id) => !Product.findById(id));
+  if (missingIds.length > 0) {
+    return next(new ApiError(404, `Product(s) not found: ${missingIds.join(", ")}`));
+  }
+
+  const products = ids.map((id) => Product.update(id, { status }));
+  res.status(200).json(successResponse(products));
 });
 
 export const deleteProduct = catchAsync(async (req, res, next) => {
