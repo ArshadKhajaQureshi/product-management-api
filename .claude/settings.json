@@ -49,7 +49,25 @@
         "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/bash-guard.mjs"],
         "statusMessage": "Checking command safety..." }
     ]
-  }
+  },
+    {
+        "matcher": "Write|Edit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "py .claude/hooks/secret-guard.py"
+          }
+        ]
+      },
+        {
+        "matcher": "Bash|PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "py .claude/hooks/bash_guard.py"
+          }
+        ]
+      }
 
 ]
 
